@@ -27,7 +27,7 @@ config_center:
 port: 8080
 ```
 
-配置了 `username` 或 `password` 时，所有 etcd 地址都必须使用 `https://`，服务运行环境需要信任服务端证书。仅在允许明文传输凭据的开发环境中，可显式设置 `config_center.etcd.allow_insecure_auth: true` 或 `CONFIG_CENTER_ETCD_ALLOW_INSECURE_AUTH=true`。
+使用账号认证时，`username` 和 `password` 必须成对提供，所有 etcd 地址都必须使用 `https://`，服务运行环境需要信任服务端证书。凭据只能通过独立字段或对应环境变量传入。仅在允许明文传输凭据的开发环境中，可显式设置 `config_center.etcd.allow_insecure_auth: true` 或 `CONFIG_CENTER_ETCD_ALLOW_INSECURE_AUTH=true`。
 
 ```go
 type Settings struct {
@@ -66,7 +66,7 @@ if err := result.Watch(ctx, current.Store); err != nil {
 
 etcd 首次读取失败或远端 YAML 的映射结构与本地冲突时，服务使用本地配置启动。监听期间遇到无效更新，服务保留上一份有效快照。删除 key 后，服务重新加载本地文件和环境变量；重新创建 key 后，服务恢复使用远端配置。连接中断期间也遵循相同规则，重连时以 key 的当前状态为准。
 
-`Watch` 串行调用回调。取消监听后，可以用新的 context 再次调用 `Watch`，新回调会在首次成功同步时收到当前快照。服务应将快照视为只读，并在回调外调用 `Close`。
+`Watch` 串行调用回调。etcd 节点失去 leader 时，监听会退出并重新同步。连续失败时，重试间隔在逐步扩大的时间窗口内随机选取，上限为 30 秒，成功同步后恢复初始间隔。取消监听后，可以用新的 context 再次调用 `Watch`，新回调会在首次成功同步时收到当前快照。服务应将快照视为只读，并在回调外调用 `Close`。
 
 ## 接入其他配置中心
 

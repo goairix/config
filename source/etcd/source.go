@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/goairix/config"
@@ -23,15 +24,28 @@ func open(v *viper.Viper) (config.Source, string, error) {
 	if cfg == nil {
 		cfg = &Config{}
 	}
-	if (cfg.Username != "" || cfg.Password != "") && !cfg.AllowInsecureAuth {
-		if len(cfg.Endpoints) == 0 {
-			return nil, "", errors.New("etcd 认证需要配置 HTTPS endpoint")
+	if (cfg.Username == "") != (cfg.Password == "") {
+		return nil, "", errors.New("etcd 认证需要同时配置 username 和 password")
+	}
+	requireTLS := cfg.Username != "" && !cfg.AllowInsecureAuth
+	if requireTLS && len(cfg.Endpoints) == 0 {
+		return nil, "", errors.New("etcd 认证需要配置 HTTPS endpoint")
+	}
+	for _, endpoint := range cfg.Endpoints {
+		address := endpoint
+		if !strings.Contains(address, "://") && !strings.HasPrefix(address, "//") &&
+			!strings.HasPrefix(address, "unix:") && !strings.HasPrefix(address, "unixs:") {
+			address = "//" + address // Parse a bare host:port as a URL authority.
 		}
-		for _, endpoint := range cfg.Endpoints {
-			u, err := url.Parse(endpoint)
-			if err != nil || u.Scheme != "https" || u.Hostname() == "" {
-				return nil, "", errors.New("etcd 认证要求所有 endpoint 使用 HTTPS")
-			}
+		u, err := url.Parse(address)
+		if err != nil {
+			return nil, "", errors.New("etcd endpoint 格式无效")
+		}
+		if u.User != nil {
+			return nil, "", errors.New("etcd endpoint 不能包含认证信息，请使用 username 和 password")
+		}
+		if requireTLS && (u.Scheme != "https" || u.Hostname() == "") {
+			return nil, "", errors.New("etcd 认证要求所有 endpoint 使用 HTTPS")
 		}
 	}
 	return &etcdSource{cfg: *cfg}, cfg.Key, nil
@@ -79,7 +93,7 @@ func (s *etcdSource) Watch(ctx context.Context, apply func([]byte)) error {
 		return err
 	}
 	apply(data) // A missing key at this revision restores the local configuration.
-	stream := s.client.Watch(ctx, s.cfg.Key, clientv3.WithRev(rev+1))
+	stream := s.client.Watch(clientv3.WithRequireLeader(ctx), s.cfg.Key, clientv3.WithRev(rev+1))
 	for resp := range stream {
 		if err := resp.Err(); err != nil {
 			return err
