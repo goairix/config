@@ -10,11 +10,12 @@ import (
 
 // Config holds connection settings for a single etcd key.
 type Config struct {
-	Endpoints []string      `mapstructure:"endpoints"`
-	Key       string        `mapstructure:"key"`
-	Timeout   time.Duration `mapstructure:"timeout"`
-	Username  string        `mapstructure:"username"`
-	Password  string        `mapstructure:"password"`
+	Endpoints         []string      `mapstructure:"endpoints"`
+	Key               string        `mapstructure:"key"`
+	Timeout           time.Duration `mapstructure:"timeout"`
+	Username          string        `mapstructure:"username"`
+	Password          string        `mapstructure:"password"`
+	AllowInsecureAuth bool          `mapstructure:"allow_insecure_auth"`
 }
 
 // Decode reads the config_center.etcd subsection and its CONFIG_CENTER_ETCD_* overrides.
@@ -24,7 +25,7 @@ func Decode(v *viper.Viper) (*Config, error) {
 		v = viper.New()
 	}
 	v.AllowEmptyEnv(true)
-	for _, field := range []string{"key", "timeout", "username", "password"} {
+	for _, field := range []string{"key", "timeout", "username", "password", "allow_insecure_auth"} {
 		if err := v.BindEnv(field, "CONFIG_CENTER_ETCD_"+strings.ToUpper(field)); err != nil {
 			return nil, err
 		}

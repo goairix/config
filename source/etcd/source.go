@@ -3,7 +3,9 @@ package etcd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
 	"time"
 
 	"github.com/goairix/config"
@@ -20,6 +22,17 @@ func open(v *viper.Viper) (config.Source, string, error) {
 	}
 	if cfg == nil {
 		cfg = &Config{}
+	}
+	if (cfg.Username != "" || cfg.Password != "") && !cfg.AllowInsecureAuth {
+		if len(cfg.Endpoints) == 0 {
+			return nil, "", errors.New("etcd 认证需要配置 HTTPS endpoint")
+		}
+		for _, endpoint := range cfg.Endpoints {
+			u, err := url.Parse(endpoint)
+			if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+				return nil, "", errors.New("etcd 认证要求所有 endpoint 使用 HTTPS")
+			}
+		}
 	}
 	return &etcdSource{cfg: *cfg}, cfg.Key, nil
 }
@@ -65,16 +78,18 @@ func (s *etcdSource) Watch(ctx context.Context, apply func([]byte)) error {
 	if err != nil && rev == 0 {
 		return err
 	}
-	if err == nil {
-		apply(data)
-	}
-	stream := s.client.Watch(ctx, s.cfg.Key, clientv3.WithRev(rev+1), clientv3.WithFilterDelete())
+	apply(data) // A missing key at this revision restores the local configuration.
+	stream := s.client.Watch(ctx, s.cfg.Key, clientv3.WithRev(rev+1))
 	for resp := range stream {
 		if err := resp.Err(); err != nil {
 			return err
 		}
 		for _, e := range resp.Events {
-			apply(e.Kv.Value)
+			if e.Type == clientv3.EventTypeDelete {
+				apply(nil)
+			} else {
+				apply(e.Kv.Value)
+			}
 		}
 	}
 	return ctx.Err()

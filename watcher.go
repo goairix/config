@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -12,33 +11,44 @@ import (
 )
 
 // Watch delivers changed snapshots serially. The callback must return before Close can finish.
-// Watch is a no-op in local mode. Use Config for the initial value.
+// Use Config for the initial value. After cancellation, a new watch publishes
+// the current snapshot on its first successful sync. Local mode has no watcher.
 func (r *Result[T]) Watch(ctx context.Context, publish func(*T)) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
 		return errors.New("配置监听器已关闭")
 	}
-	if r.remote == nil || r.done != nil {
+	if r.remote == nil || (r.watchCtx != nil && r.watchCtx.Err() == nil) {
 		return nil
 	}
 	if publish == nil {
 		return errors.New("配置监听缺少更新回调")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	ctx, r.cancel = context.WithCancel(ctx)
-	r.done = make(chan struct{})
-	go r.run(ctx, publish)
+	previousDone, done := r.done, make(chan struct{})
+	r.watchCtx, r.done = ctx, done
+	go func() {
+		defer close(done)
+		previous := r.Config
+		if previousDone != nil {
+			<-previousDone
+			previous = nil
+		}
+		r.run(ctx, publish, previous)
+	}()
 	return nil
 }
 
-func (r *Result[T]) run(ctx context.Context, publish func(*T)) {
-	defer close(r.done)
-	previous := r.Config
+func (r *Result[T]) run(ctx context.Context, publish func(*T), previous *T) {
 	apply := func(data []byte) {
 		_ = godotenv.Load()
 		v, err := readLocal(r.path)
 		if err == nil {
-			err = v.MergeConfig(bytes.NewReader(data))
+			err = mergeRemote(v, data)
 		}
 		if err != nil {
 			slog.Warn("忽略无效配置更新", "error", err)

@@ -69,7 +69,7 @@ func TestRemoteMerge(t *testing.T) {
 	s := &yamlSource{}
 	registerTestSource(t, s)
 	t.Setenv("CONFIG_TEST_NAME", "")
-	path := writeConfig(t, "name: local\nport: 8080")
+	path := writeConfig(t, "name: local\nport: 8080\nserver: {http: {timeout: 5}}")
 	for _, tc := range []struct {
 		data   string
 		source string
@@ -78,6 +78,9 @@ func TestRemoteMerge(t *testing.T) {
 		{"name: remote\nport: 8081", t.Name(), 8081},
 		{"name: remote", t.Name(), 8080},
 		{"port: [", "local", 8080},
+		{"port: 9001\nSERVER: {HTTP: broken}", "local", 8080},
+		{"port: 9001\nserver: {http: null}", "local", 8080},
+		{"port: 9001\nname: {}", "local", 8080},
 	} {
 		s.data = tc.data
 		r, err := Load(path, decodeService)

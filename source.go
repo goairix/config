@@ -13,7 +13,8 @@ import (
 type Source interface {
 	Load(context.Context) ([]byte, error)
 	// Watch synchronizes the current document, then delivers updates in order
-	// until cancellation or disconnection. The loader retries a disconnected watch.
+	// until cancellation or disconnection. A missing or deleted document is
+	// delivered as nil to restore local settings. The loader retries disconnections.
 	Watch(context.Context, func([]byte)) error
 	Close() error
 }

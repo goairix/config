@@ -3,14 +3,14 @@ package etcd_test
 import (
 	"context"
 	"fmt"
-	"github.com/goairix/config"
-	_ "github.com/goairix/config/source/etcd"
-	"github.com/spf13/viper"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/goairix/config"
+	_ "github.com/goairix/config/source/etcd"
+	"github.com/spf13/viper"
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
@@ -114,4 +114,20 @@ func TestEtcdServiceIsolation(t *testing.T) {
 	expect(bc, 3000)
 	put("a", "port: 2002")
 	expect(ac, 2002)
+	if _, err := c.Delete(ctx, prefix+"a"); err != nil {
+		t.Fatal(err)
+	}
+	expect(ac, 1000)
+	put("a", "port: 2003")
+	expect(ac, 2003)
+
+	// A deletion between the initial read and watch establishment has no live event.
+	second := loadService("a")
+	if _, err := c.Delete(ctx, prefix+"a"); err != nil {
+		t.Fatal(err)
+	}
+	sc := updates(second)
+	expect(sc, 1000)
+	put("a", "port: 2004")
+	expect(sc, 2004)
 }

@@ -27,6 +27,8 @@ config_center:
 port: 8080
 ```
 
+配置了 `username` 或 `password` 时，所有 etcd 地址都必须使用 `https://`，服务运行环境需要信任服务端证书。仅在允许明文传输凭据的开发环境中，可显式设置 `config_center.etcd.allow_insecure_auth: true` 或 `CONFIG_CENTER_ETCD_ALLOW_INSECURE_AUTH=true`。
+
 ```go
 type Settings struct {
 	Port int `mapstructure:"port"`
@@ -60,11 +62,14 @@ if err := result.Watch(ctx, current.Store); err != nil {
 // 在服务运行期间通过 current.Load() 读取最近一次发布的完整快照。
 ```
 
-业务环境变量由 decode 绑定，优先于远端和本地值。省略 config_center 或将 type 设为 static 即可只用本地文件。etcd 首次读取失败时使用本地值，启动 Watch 后可在连接恢复时更新。非法更新保留上一份有效快照。Watch 串行调用回调，服务应将快照视为只读，在回调外调用 Close。
+业务环境变量由 `decode` 绑定，优先于远端和本地值。省略 `config_center` 或将 `type` 设为 `static` 即可只用本地文件。
 
+etcd 首次读取失败或远端 YAML 的映射结构与本地冲突时，服务使用本地配置启动。监听期间遇到无效更新，服务保留上一份有效快照。删除 key 后，服务重新加载本地文件和环境变量；重新创建 key 后，服务恢复使用远端配置。连接中断期间也遵循相同规则，重连时以 key 的当前状态为准。
+
+`Watch` 串行调用回调。取消监听后，可以用新的 context 再次调用 `Watch`，新回调会在首次成功同步时收到当前快照。服务应将快照视为只读，并在回调外调用 `Close`。
 
 ## 接入其他配置中心
 
 在 `source/<name>/` 建立独立 Go 模块，将后端 SDK 放入该模块的 go.mod。实现核心模块的 `config.Source` 接口，并在包初始化时调用 `config.Register(name, open)`。`open` 接收 `config_center.<name>` 对应的 Viper 配置，返回源实例和配置位置。
 
-`Load` 读取完整 YAML。`Watch` 在每次连接时先同步当前配置，再按顺序交付后续更新，直到上下文取消或连接中断。各后端自行处理订阅起点，核心模块负责重新连接、解码和发布快照。`Close` 释放实例资源。
+`Load` 读取完整 YAML。`Watch` 在每次连接时先同步当前配置，再按顺序交付后续更新，直到上下文取消或连接中断。确认配置不存在或被删除时，调用 `apply(nil)` 恢复本地配置。读取失败时返回错误，核心模块会保留快照并重试。各后端自行处理订阅起点，核心模块负责重新连接、解码和发布快照。`Close` 释放实例资源。

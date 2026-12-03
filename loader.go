@@ -2,15 +2,17 @@
 package config
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 
 	"github.com/joho/godotenv"
+	"github.com/spf13/cast"
 	"github.com/spf13/viper"
+	"go.yaml.in/yaml/v3"
 )
 
 // Result owns the optional remote connection. Config is the immutable initial snapshot.
@@ -20,13 +22,14 @@ type Result[T any] struct {
 	Source     string
 	SourcePath string
 
-	path   string
-	decode func(*viper.Viper) (*T, error)
-	remote Source
-	mu     sync.Mutex
-	cancel context.CancelFunc
-	done   chan struct{}
-	closed bool
+	path     string
+	decode   func(*viper.Viper) (*T, error)
+	remote   Source
+	mu       sync.Mutex
+	watchCtx context.Context
+	cancel   context.CancelFunc
+	done     chan struct{}
+	closed   bool
 }
 
 // Load reads the local file, merges remote YAML if configured, then invokes decode.
@@ -60,7 +63,7 @@ func Load[T any](path string, decode func(*viper.Viper) (*T, error)) (*Result[T]
 		r.remote = remote
 		data, err := remote.Load(context.Background())
 		if err == nil {
-			err = v.MergeConfig(bytes.NewReader(data))
+			err = mergeRemote(v, data)
 		}
 		if err != nil {
 			slog.Warn("从配置中心加载失败，回退使用本地配置", "error", err)
@@ -73,6 +76,40 @@ func Load[T any](path string, decode func(*viper.Viper) (*T, error)) (*Result[T]
 		return nil, errors.Join(err, r.Close())
 	}
 	return r, nil
+}
+
+func mergeRemote(v *viper.Viper, data []byte) error {
+	var remote map[string]any
+	if err := yaml.Unmarshal(data, &remote); err != nil {
+		return err
+	}
+	// Viper silently skips conflicting branches, so check the whole document first.
+	for key, value := range remote {
+		if err := checkShape(key, v.Get(key), value); err != nil {
+			return err
+		}
+	}
+	return v.MergeConfigMap(remote)
+}
+
+func checkShape(path string, local, remote any) error {
+	if local == nil {
+		return nil
+	}
+	if m, ok := remote.(map[any]any); ok {
+		remote = cast.ToStringMap(m)
+	}
+	base, baseMap := local.(map[string]any)
+	overrides, overrideMap := remote.(map[string]any)
+	if baseMap != overrideMap {
+		return fmt.Errorf("配置项 %q 的映射结构与本地配置冲突", path)
+	}
+	for key, value := range overrides {
+		if err := checkShape(path+"."+key, base[strings.ToLower(key)], value); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func readLocal(path string) (*viper.Viper, error) {
