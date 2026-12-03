@@ -1,0 +1,88 @@
+// Package etcd registers the etcd configuration source.
+package etcd
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/goairix/config"
+	"github.com/spf13/viper"
+	clientv3 "go.etcd.io/etcd/client/v3"
+)
+
+func init() { config.Register("etcd", open) }
+
+func open(v *viper.Viper) (config.Source, string, error) {
+	cfg, err := Decode(v)
+	if err != nil {
+		return nil, "", err
+	}
+	if cfg == nil {
+		cfg = &Config{}
+	}
+	return &etcdSource{cfg: *cfg}, cfg.Key, nil
+}
+
+type etcdSource struct {
+	cfg    Config
+	client *clientv3.Client
+}
+
+// read returns the revision of the snapshot, including when the key is absent.
+func (s *etcdSource) read(ctx context.Context) ([]byte, int64, error) {
+	timeout := s.cfg.Timeout
+	if timeout == 0 {
+		timeout = 5 * time.Second
+	}
+	if s.client == nil {
+		c, err := clientv3.New(clientv3.Config{Endpoints: s.cfg.Endpoints, DialTimeout: timeout, Username: s.cfg.Username, Password: s.cfg.Password})
+		if err != nil {
+			return nil, 0, err
+		}
+		s.client = c
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	resp, err := s.client.Get(ctx, s.cfg.Key)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(resp.Kvs) == 0 {
+		return nil, resp.Header.Revision, fmt.Errorf("etcd 中未找到配置 key: %s", s.cfg.Key)
+	}
+	return resp.Kvs[0].Value, resp.Header.Revision, nil
+}
+
+func (s *etcdSource) Load(ctx context.Context) ([]byte, error) {
+	data, _, err := s.read(ctx)
+	return data, err
+}
+
+// Watch resumes at the next revision so writes during setup cannot be missed.
+func (s *etcdSource) Watch(ctx context.Context, apply func([]byte)) error {
+	data, rev, err := s.read(ctx)
+	if err != nil && rev == 0 {
+		return err
+	}
+	if err == nil {
+		apply(data)
+	}
+	stream := s.client.Watch(ctx, s.cfg.Key, clientv3.WithRev(rev+1), clientv3.WithFilterDelete())
+	for resp := range stream {
+		if err := resp.Err(); err != nil {
+			return err
+		}
+		for _, e := range resp.Events {
+			apply(e.Kv.Value)
+		}
+	}
+	return ctx.Err()
+}
+
+func (s *etcdSource) Close() error {
+	if s.client == nil {
+		return nil
+	}
+	return s.client.Close()
+}
