@@ -22,14 +22,16 @@ type Result[T any] struct {
 	Source     string
 	SourcePath string
 
-	path     string
-	decode   func(*viper.Viper) (*T, error)
-	remote   Source
-	mu       sync.Mutex
-	watchCtx context.Context
-	cancel   context.CancelFunc
-	done     chan struct{}
-	closed   bool
+	path      string
+	decode    func(*viper.Viper) (*T, error)
+	remote    Source
+	mu        sync.Mutex
+	watchCtx  context.Context
+	cancel    context.CancelFunc
+	done      chan struct{}
+	closed    bool
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // Load reads the local file, merges remote YAML if configured, then invokes decode.

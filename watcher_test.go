@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/viper"
@@ -12,6 +13,91 @@ import (
 type testSource struct {
 	attempts int
 	closed   bool
+}
+
+type scriptedSource struct {
+	testSource
+	watch func(context.Context, func([]byte)) error
+}
+
+func (s *scriptedSource) Watch(ctx context.Context, apply func([]byte)) error {
+	return s.watch(ctx, apply)
+}
+
+func TestWatchBackoffAndReset(t *testing.T) {
+	path := writeConfig(t, "port: 8080")
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var attempts []time.Time
+		s := &scriptedSource{watch: func(ctx context.Context, apply func([]byte)) error {
+			attempts = append(attempts, time.Now())
+			switch len(attempts) {
+			case 9:
+				apply([]byte("port: 8080")) // An unchanged valid snapshot also counts as a sync.
+			case 11:
+				cancel()
+			}
+			return errors.New("disconnected")
+		}}
+		r := &Result[serviceSettings]{path: path, remote: s, decode: decodeService}
+		r.run(ctx, func(*serviceSettings) {}, &serviceSettings{Port: 8080})
+		for i, ceiling := range []time.Duration{1, 2, 4, 8, 16, 30, 30, 30, 1, 2} {
+			delay := attempts[i+1].Sub(attempts[i])
+			upper := ceiling * time.Second
+			if delay < upper/2 || delay >= upper {
+				t.Errorf("retry %d waited %v, want [%v, %v)", i+1, delay, upper/2, upper)
+			}
+		}
+	})
+}
+
+func TestConcurrentCloseWhileCallbackCallsWatch(t *testing.T) {
+	watching := make(chan context.Context, 1)
+	callbackStarted := make(chan struct{})
+	restart := make(chan struct{})
+	s := &scriptedSource{watch: func(ctx context.Context, apply func([]byte)) error {
+		watching <- ctx
+		apply([]byte("port: 8081"))
+		return ctx.Err()
+	}}
+	r := &Result[serviceSettings]{path: writeConfig(t, "port: 8080"), remote: s, decode: decodeService}
+	restarted := make(chan error, 1)
+	if err := r.Watch(t.Context(), func(*serviceSettings) {
+		close(callbackStarted)
+		<-restart
+		restarted <- r.Watch(t.Context(), func(*serviceSettings) {})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := <-watching
+	<-callbackStarted
+	finished := make(chan error, 2)
+	go func() { finished <- r.Close() }()
+	<-ctx.Done()
+	go func() { finished <- r.Close() }()
+	select {
+	case <-finished:
+		t.Fatal("Close returned before the callback finished")
+	default:
+	}
+	close(restart)
+	select {
+	case err := <-restarted:
+		if err == nil {
+			t.Fatal("Watch accepted a closing result")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Watch in callback deadlocked with Close")
+	}
+	for range 2 {
+		if err := <-finished; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !s.closed {
+		t.Fatal("source still open")
+	}
 }
 
 func (s *testSource) Load(context.Context) ([]byte, error) {
