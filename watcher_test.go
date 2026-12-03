@@ -3,49 +3,50 @@ package config
 import (
 	"context"
 	"errors"
-	"sync/atomic"
+	"github.com/spf13/viper"
 	"testing"
 	"time"
 )
 
 type testSource struct {
-	reads  atomic.Int32
-	closed bool
+	attempts int
+	closed   bool
 }
 
-func (s *testSource) read(context.Context) ([]byte, int64, error) {
-	switch s.reads.Add(1) {
-	case 1, 2:
-		return nil, 0, errors.New("unavailable")
-	case 3:
-		return []byte("port: 8081"), 10, nil
-	default:
-		return []byte("port: 8084"), 15, nil
-	}
+func (s *testSource) Load(context.Context) ([]byte, error) {
+	return nil, errors.New("unavailable")
 }
 
-func (s *testSource) follow(ctx context.Context, revision int64, apply func([]byte)) {
-	if revision == 10 {
+func (s *testSource) Watch(ctx context.Context, apply func([]byte)) error {
+	s.attempts++
+	switch s.attempts {
+	case 1:
+		return errors.New("unavailable")
+	case 2:
+		apply([]byte("port: 8081"))
 		apply([]byte("port: ["))
 		apply([]byte("port: invalid"))
 		apply([]byte("port: 8082"))
 		apply([]byte("port: 8082"))
 		apply([]byte("name: new")) // The omitted port falls back to local.
-		return                     // Disconnected before the next write.
+		return errors.New("watch disconnected")
 	}
+	apply([]byte("port: 8084"))
 	<-ctx.Done()
+	return ctx.Err()
 }
 
-func (s *testSource) close() error {
+func (s *testSource) Close() error {
 	s.closed = true
 	return nil
 }
 
 func TestWatcherRecovery(t *testing.T) {
-	t.Setenv("CONFIG_CENTER_TYPE", "etcd")
+	t.Setenv("CONFIG_CENTER_TYPE", t.Name())
 	s := new(testSource)
-	path := writeConfig(t, "config_center: {type: etcd, etcd: {key: service}}\nport: 8080")
-	r, err := load(path, decodeService, func(EtcdConfig) source { return s })
+	registerTestSource(t, s)
+	path := writeConfig(t, "port: 8080")
+	r, err := Load(path, decodeService)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,10 +74,17 @@ func TestWatcherRecovery(t *testing.T) {
 }
 
 func TestDecodeFailureClosesSource(t *testing.T) {
-	t.Setenv("CONFIG_CENTER_TYPE", "etcd")
+	t.Setenv("CONFIG_CENTER_TYPE", t.Name())
 	s := new(testSource)
-	_, err := load(writeConfig(t, "config_center: {type: etcd, etcd: {key: service}}\nport: invalid"), decodeService, func(EtcdConfig) source { return s })
+	registerTestSource(t, s)
+	_, err := Load(writeConfig(t, "port: invalid"), decodeService)
 	if err == nil || !s.closed {
 		t.Fatalf("Load = %v, closed = %t", err, s.closed)
 	}
+}
+
+func registerTestSource(t *testing.T, s Source) {
+	t.Helper()
+	Register(t.Name(), func(*viper.Viper) (Source, string, error) { return s, "test-key", nil })
+	t.Cleanup(func() { sources.Delete(t.Name()) })
 }

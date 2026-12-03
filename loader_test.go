@@ -62,22 +62,25 @@ type yamlSource struct {
 	data string
 }
 
-func (s *yamlSource) read(context.Context) ([]byte, int64, error) { return []byte(s.data), 1, nil }
+func (s *yamlSource) Load(context.Context) ([]byte, error) { return []byte(s.data), nil }
 
 func TestRemoteMerge(t *testing.T) {
-	t.Setenv("CONFIG_CENTER_TYPE", "etcd")
+	t.Setenv("CONFIG_CENTER_TYPE", t.Name())
+	s := &yamlSource{}
+	registerTestSource(t, s)
 	t.Setenv("CONFIG_TEST_NAME", "")
-	path := writeConfig(t, "config_center: {etcd: {key: /service/config}}\nname: local\nport: 8080")
+	path := writeConfig(t, "name: local\nport: 8080")
 	for _, tc := range []struct {
 		data   string
 		source string
 		port   int
 	}{
-		{"name: remote\nport: 8081", "etcd", 8081},
-		{"name: remote", "etcd", 8080},
+		{"name: remote\nport: 8081", t.Name(), 8081},
+		{"name: remote", t.Name(), 8080},
 		{"port: [", "local", 8080},
 	} {
-		r, err := load(path, decodeService, func(EtcdConfig) source { return &yamlSource{data: tc.data} })
+		s.data = tc.data
+		r, err := Load(path, decodeService)
 		if err != nil {
 			t.Fatal(err)
 		}

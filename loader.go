@@ -1,4 +1,4 @@
-// Package config loads service-defined configuration from local YAML and an optional etcd key.
+// Package config loads service-defined configuration from local YAML and an optional registered source.
 package config
 
 import (
@@ -22,7 +22,7 @@ type Result[T any] struct {
 
 	path   string
 	decode func(*viper.Viper) (*T, error)
-	remote source
+	remote Source
 	mu     sync.Mutex
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -32,10 +32,6 @@ type Result[T any] struct {
 // Load reads the local file, merges remote YAML if configured, then invokes decode.
 // The service applies its own field defaults and environment bindings inside decode.
 func Load[T any](path string, decode func(*viper.Viper) (*T, error)) (*Result[T], error) {
-	return load(path, decode, func(cfg EtcdConfig) source { return &etcdSource{cfg: cfg} })
-}
-
-func load[T any](path string, decode func(*viper.Viper) (*T, error), makeSource func(EtcdConfig) source) (*Result[T], error) {
 	if decode == nil {
 		return nil, errors.New("config: nil decoder")
 	}
@@ -49,16 +45,27 @@ func load[T any](path string, decode func(*viper.Viper) (*T, error), makeSource 
 		return nil, fmt.Errorf("解析引导配置失败: %w", err)
 	}
 	r := &Result[T]{path: path, decode: decode, Source: "local", SourcePath: path}
-	if center != nil && center.Type == "etcd" && center.Etcd != nil {
-		r.remote = makeSource(*center.Etcd)
-		data, _, err := r.remote.read(context.Background())
+	if center != nil && center.Type != "" && center.Type != "static" {
+		factory, ok := sources.Load(center.Type)
+		if !ok {
+			return nil, fmt.Errorf("config: source %q is not registered; import its source package", center.Type)
+		}
+		remote, location, err := factory.(OpenSource)(section(v, "config_center."+center.Type))
+		if err != nil {
+			return nil, fmt.Errorf("config: open source %q: %w", center.Type, err)
+		}
+		if remote == nil {
+			return nil, fmt.Errorf("config: source %q returned nil", center.Type)
+		}
+		r.remote = remote
+		data, err := remote.Load(context.Background())
 		if err == nil {
 			err = v.MergeConfig(bytes.NewReader(data))
 		}
 		if err != nil {
 			slog.Warn("从配置中心加载失败，回退使用本地配置", "error", err)
 		} else {
-			r.Source, r.SourcePath = "etcd", center.Etcd.Key
+			r.Source, r.SourcePath = center.Type, location
 		}
 	}
 	r.Config, err = decode(v)

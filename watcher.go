@@ -55,14 +55,8 @@ func (r *Result[T]) run(ctx context.Context, publish func(*T)) {
 		}
 	}
 	for ctx.Err() == nil {
-		data, rev, err := r.remote.read(ctx)
-		if err == nil {
-			apply(data)
-		} else if ctx.Err() == nil {
-			slog.Warn("同步配置中心失败", "error", err)
-		}
-		if rev > 0 {
-			r.remote.follow(ctx, rev, apply)
+		if err := r.remote.Watch(ctx, apply); err != nil && ctx.Err() == nil {
+			slog.Warn("配置监听断开，稍后重试", "error", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -72,7 +66,7 @@ func (r *Result[T]) run(ctx context.Context, publish func(*T)) {
 	}
 }
 
-// Close stops the watcher and closes its etcd connection. Repeated calls are safe.
+// Close stops the watcher and closes its source. Repeated calls are safe.
 func (r *Result[T]) Close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -85,7 +79,7 @@ func (r *Result[T]) Close() error {
 		<-r.done
 	}
 	if r.remote != nil {
-		return r.remote.close()
+		return r.remote.Close()
 	}
 	return nil
 }
