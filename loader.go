@@ -25,6 +25,7 @@ type Result[T any] struct {
 	path      string
 	decode    func(*viper.Viper) (*T, error)
 	remote    Source
+	adoption  Adoption
 	mu        sync.Mutex
 	watchCtx  context.Context
 	cancel    context.CancelFunc
@@ -49,7 +50,10 @@ func Load[T any](path string, decode func(*viper.Viper) (*T, error)) (*Result[T]
 	if err != nil {
 		return nil, fmt.Errorf("解析引导配置失败: %w", err)
 	}
-	r := &Result[T]{path: path, decode: decode, Source: "local", SourcePath: path}
+	r := &Result[T]{
+		path: path, decode: decode, Source: "local", SourcePath: path,
+		adoption: Adoption{Schema: 1, Source: "local", State: "local"},
+	}
 	if center != nil && center.Type != "" && center.Type != "static" {
 		factory, ok := sources.Load(center.Type)
 		if !ok {
@@ -63,14 +67,29 @@ func Load[T any](path string, decode func(*viper.Viper) (*T, error)) (*Result[T]
 			return nil, fmt.Errorf("config: source %q returned nil", center.Type)
 		}
 		r.remote = remote
-		data, err := remote.Load(context.Background())
-		if err == nil {
-			err = mergeRemote(v, data)
-		}
-		if err != nil {
+		r.adoption.Source, r.adoption.Key = center.Type, location
+		snapshot, err := loadSnapshot(context.Background(), remote)
+		switch {
+		case err != nil:
 			slog.Warn("从配置中心加载失败，回退使用本地配置", "error", err)
-		} else {
-			r.Source, r.SourcePath = center.Type, location
+		case snapshot.Missing:
+			r.adoption.observe(snapshot, "local")
+		default:
+			if err = mergeRemote(v, snapshot.Data); err == nil {
+				r.Config, err = decode(v)
+			}
+			if err == nil {
+				r.Source, r.SourcePath = center.Type, location
+				r.adoption.observe(snapshot, "applied")
+				return r, nil
+			}
+			slog.Warn("远端配置无效，回退使用本地配置", "error", err)
+			r.adoption.observe(snapshot, "rejected")
+			// Decode a fresh local document after the attempted remote merge.
+			v, err = readLocal(path)
+			if err != nil {
+				return nil, errors.Join(err, r.Close())
+			}
 		}
 	}
 	r.Config, err = decode(v)

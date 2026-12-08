@@ -36,3 +36,38 @@ func Register(name string, open OpenSource) {
 		panic(fmt.Sprintf("config: source %q already registered", name))
 	}
 }
+
+// Snapshot is a complete YAML document and its source identity. Revision refers
+// to the key's last modification, or the delete event when observed directly.
+// A missing key on a fresh read has no known modification revision.
+type Snapshot struct {
+	Data      []byte
+	ClusterID string
+	Revision  int64
+	Missing   bool
+}
+
+// RevisionSource optionally supplies revision metadata for adoption reporting.
+// LoadSnapshot returns Missing for a confirmed absence and an error for a failed read.
+type RevisionSource interface {
+	Source
+	LoadSnapshot(context.Context) (Snapshot, error)
+	WatchSnapshots(context.Context, func(Snapshot)) error
+}
+
+func loadSnapshot(ctx context.Context, source Source) (Snapshot, error) {
+	if s, ok := source.(RevisionSource); ok {
+		return s.LoadSnapshot(ctx)
+	}
+	data, err := source.Load(ctx)
+	return Snapshot{Data: data}, err
+}
+
+func watchSnapshots(ctx context.Context, source Source, apply func(Snapshot)) error {
+	if s, ok := source.(RevisionSource); ok {
+		return s.WatchSnapshots(ctx, apply)
+	}
+	return source.Watch(ctx, func(data []byte) {
+		apply(Snapshot{Data: data, Missing: data == nil})
+	})
+}

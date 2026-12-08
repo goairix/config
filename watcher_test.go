@@ -41,7 +41,7 @@ func TestWatchBackoffAndReset(t *testing.T) {
 			return errors.New("disconnected")
 		}}
 		r := &Result[serviceSettings]{path: path, remote: s, decode: decodeService}
-		r.run(ctx, func(*serviceSettings) {}, &serviceSettings{Port: 8080})
+		r.run(ctx, func(*serviceSettings) ([]string, error) { return nil, nil }, &serviceSettings{Port: 8080}, false)
 		for i, ceiling := range []time.Duration{1, 2, 4, 8, 16, 30, 30, 30, 1, 2} {
 			delay := attempts[i+1].Sub(attempts[i])
 			upper := ceiling * time.Second
