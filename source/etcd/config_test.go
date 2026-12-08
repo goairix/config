@@ -7,6 +7,22 @@ import (
 	"github.com/spf13/viper"
 )
 
+func TestAdoptionPublishesOnlyTheConfiguredKey(t *testing.T) {
+	v := viper.New()
+	v.Set("key", "/config/checkout")
+	v.Set("endpoints", []string{"https://host:2379"})
+	v.Set("username", "service")
+	v.Set("password", "fixture-password")
+	s, _, err := open(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, ok := s.(interface{ AdoptionKey() string })
+	if !ok || source.AdoptionKey() != "/config/checkout" {
+		t.Fatal("etcd must explicitly expose the configured key for adoption reports")
+	}
+}
+
 func TestExplicitEmptyEndpointsOverrideYAML(t *testing.T) {
 	v := viper.New()
 	v.SetDefault("endpoints", []string{"localhost:2379"})

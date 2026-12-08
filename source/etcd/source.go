@@ -57,6 +57,8 @@ type etcdSource struct {
 	client *clientv3.Client
 }
 
+func (s *etcdSource) AdoptionKey() string { return s.cfg.Key }
+
 // read keeps the key modification revision separate from the watch resume cursor.
 func (s *etcdSource) read(ctx context.Context) (config.Snapshot, int64, error) {
 	timeout := s.cfg.Timeout
