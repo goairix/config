@@ -3,7 +3,7 @@ module github.com/goairix/config/source/etcd
 go 1.26.11
 
 require (
-	github.com/goairix/config v0.0.0-20261203120252-b97cffd9e283
+	github.com/goairix/config v0.2.0
 	github.com/spf13/viper v1.21.0
 	go.etcd.io/etcd/api/v3 v3.5.33
 	go.etcd.io/etcd/client/v3 v3.5.33

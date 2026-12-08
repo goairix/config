@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -56,8 +57,8 @@ type etcdSource struct {
 	client *clientv3.Client
 }
 
-// read returns the revision of the snapshot, including when the key is absent.
-func (s *etcdSource) read(ctx context.Context) ([]byte, int64, error) {
+// read keeps the key modification revision separate from the watch resume cursor.
+func (s *etcdSource) read(ctx context.Context) (config.Snapshot, int64, error) {
 	timeout := s.cfg.Timeout
 	if timeout == 0 {
 		timeout = 5 * time.Second
@@ -65,7 +66,7 @@ func (s *etcdSource) read(ctx context.Context) ([]byte, int64, error) {
 	if s.client == nil {
 		c, err := clientv3.New(clientv3.Config{Endpoints: s.cfg.Endpoints, DialTimeout: timeout, Username: s.cfg.Username, Password: s.cfg.Password})
 		if err != nil {
-			return nil, 0, err
+			return config.Snapshot{}, 0, err
 		}
 		s.client = c
 	}
@@ -73,37 +74,55 @@ func (s *etcdSource) read(ctx context.Context) ([]byte, int64, error) {
 	defer cancel()
 	resp, err := s.client.Get(ctx, s.cfg.Key)
 	if err != nil {
-		return nil, 0, err
+		return config.Snapshot{}, 0, err
 	}
-	if len(resp.Kvs) == 0 {
-		return nil, resp.Header.Revision, fmt.Errorf("etcd 中未找到配置 key: %s", s.cfg.Key)
+	snapshot := config.Snapshot{ClusterID: strconv.FormatUint(resp.Header.ClusterId, 16), Missing: len(resp.Kvs) == 0}
+	if !snapshot.Missing {
+		snapshot.Data = resp.Kvs[0].Value
+		snapshot.Revision = resp.Kvs[0].ModRevision
 	}
-	return resp.Kvs[0].Value, resp.Header.Revision, nil
+	return snapshot, resp.Header.Revision, nil
+}
+
+func (s *etcdSource) LoadSnapshot(ctx context.Context) (config.Snapshot, error) {
+	snapshot, _, err := s.read(ctx)
+	return snapshot, err
 }
 
 func (s *etcdSource) Load(ctx context.Context) ([]byte, error) {
-	data, _, err := s.read(ctx)
-	return data, err
+	snapshot, err := s.LoadSnapshot(ctx)
+	if snapshot.Missing {
+		return nil, fmt.Errorf("etcd 中未找到配置 key: %s", s.cfg.Key)
+	}
+	return snapshot.Data, err
 }
 
-// Watch resumes at the next revision so writes during setup cannot be missed.
 func (s *etcdSource) Watch(ctx context.Context, apply func([]byte)) error {
-	data, rev, err := s.read(ctx)
-	if err != nil && rev == 0 {
+	return s.WatchSnapshots(ctx, func(snapshot config.Snapshot) { apply(snapshot.Data) })
+}
+
+// WatchSnapshots resumes from the GET header to cover writes during setup.
+func (s *etcdSource) WatchSnapshots(ctx context.Context, apply func(config.Snapshot)) error {
+	snapshot, rev, err := s.read(ctx)
+	if err != nil {
 		return err
 	}
-	apply(data) // A missing key at this revision restores the local configuration.
+	apply(snapshot)
 	stream := s.client.Watch(clientv3.WithRequireLeader(ctx), s.cfg.Key, clientv3.WithRev(rev+1))
 	for resp := range stream {
 		if err := resp.Err(); err != nil {
 			return err
 		}
 		for _, e := range resp.Events {
-			if e.Type == clientv3.EventTypeDelete {
-				apply(nil)
-			} else {
-				apply(e.Kv.Value)
+			event := config.Snapshot{
+				ClusterID: strconv.FormatUint(resp.Header.ClusterId, 16),
+				Revision:  e.Kv.ModRevision,
+				Missing:   e.Type == clientv3.EventTypeDelete,
 			}
+			if !event.Missing {
+				event.Data = e.Kv.Value
+			}
+			apply(event)
 		}
 	}
 	return ctx.Err()
