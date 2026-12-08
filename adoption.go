@@ -11,6 +11,7 @@ import (
 // Revisions belong to one source, key and cluster. Zero denotes no known revision.
 type Adoption struct {
 	Schema           int    `json:"schema"`
+	PID              int    `json:"pid"`
 	Source           string `json:"source"`
 	Key              string `json:"key"`
 	ClusterID        string `json:"cluster_id"`
@@ -43,6 +44,7 @@ func (a Adoption) report() {
 }
 
 func (a Adoption) write(path string) error {
+	a.PID = os.Getpid()
 	f, err := os.CreateTemp(filepath.Dir(path), ".config-status-*")
 	if err != nil {
 		return err

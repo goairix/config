@@ -51,6 +51,9 @@ type Snapshot struct {
 // LoadSnapshot returns Missing for a confirmed absence and an error for a failed read.
 type RevisionSource interface {
 	Source
+	// AdoptionKey returns a public key identifier for the status file. Return an
+	// empty string when the source cannot identify the key without exposing credentials.
+	AdoptionKey() string
 	LoadSnapshot(context.Context) (Snapshot, error)
 	WatchSnapshots(context.Context, func(Snapshot)) error
 }

@@ -67,7 +67,10 @@ func Load[T any](path string, decode func(*viper.Viper) (*T, error)) (*Result[T]
 			return nil, fmt.Errorf("config: source %q returned nil", center.Type)
 		}
 		r.remote = remote
-		r.adoption.Source, r.adoption.Key = center.Type, location
+		r.adoption.Source = center.Type
+		if s, ok := remote.(RevisionSource); ok {
+			r.adoption.Key = s.AdoptionKey()
+		}
 		snapshot, err := loadSnapshot(context.Background(), remote)
 		switch {
 		case err != nil:

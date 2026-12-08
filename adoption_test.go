@@ -6,7 +6,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/spf13/viper"
 )
 
 type revisionFixture struct {
@@ -16,6 +19,8 @@ type revisionFixture struct {
 	updates chan Snapshot
 	synced  chan struct{}
 }
+
+func (s *revisionFixture) AdoptionKey() string { return "/public/key" }
 
 func (s *revisionFixture) LoadSnapshot(context.Context) (Snapshot, error) {
 	return s.initial, s.loadErr
@@ -35,13 +40,14 @@ func (s *revisionFixture) WatchSnapshots(ctx context.Context, apply func(Snapsho
 
 func checkReport(t *testing.T, path string, want Adoption) {
 	t.Helper()
+	want.PID = os.Getpid()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got Adoption
 	var fields map[string]any
-	if json.Unmarshal(data, &fields) != nil || len(fields) != 7 || json.Unmarshal(data, &got) != nil || got != want {
+	if json.Unmarshal(data, &fields) != nil || len(fields) != 8 || fields["pid"] != float64(os.Getpid()) || json.Unmarshal(data, &got) != nil || got != want {
 		t.Fatalf("report %s, want %+v", data, want)
 	}
 }
@@ -77,7 +83,7 @@ func TestAdoptionFollowsRunningService(t *testing.T) {
 	}
 	verify := func(cluster string, observed, applied int64, state string, wantCalls int) {
 		t.Helper()
-		checkReport(t, path, Adoption{1, t.Name(), "test-key", cluster, observed, applied, state})
+		checkReport(t, path, Adoption{Schema: 1, Source: t.Name(), Key: "/public/key", ClusterID: cluster, ObservedRevision: observed, AppliedRevision: applied, State: state})
 		if calls != wantCalls {
 			t.Fatalf("revision %d: %d callbacks, want %d", observed, calls, wantCalls)
 		}
@@ -143,8 +149,34 @@ func TestInitialAdoptionFallback(t *testing.T) {
 			if err := r.WatchApplied(t.Context(), func(*serviceSettings) ([]string, error) { return nil, nil }); err != nil {
 				t.Fatal(err)
 			}
-			checkReport(t, path, Adoption{1, t.Name(), "test-key", tc.snap.ClusterID, tc.snap.Revision, 0, tc.state})
+			checkReport(t, path, Adoption{Schema: 1, Source: t.Name(), Key: "/public/key", ClusterID: tc.snap.ClusterID, ObservedRevision: tc.snap.Revision, State: tc.state})
 		})
+	}
+}
+
+func TestLegacySourceDiagnosticLocationStaysOutsideReceipt(t *testing.T) {
+	const signedURL = "https://host.example/config?signature=test-credential"
+	Register(t.Name(), func(*viper.Viper) (Source, string, error) {
+		return &testSource{}, signedURL, nil
+	})
+	t.Cleanup(func() { sources.Delete(t.Name()) })
+	path := filepath.Join(t.TempDir(), "status.json")
+	t.Setenv("GOAIRIX_CONFIG_STATUS_FILE", path)
+	t.Setenv("CONFIG_CENTER_TYPE", t.Name())
+	r, err := Load(writeConfig(t, "port: 123"), decodeService)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := r.WatchApplied(t.Context(), func(*serviceSettings) ([]string, error) { return nil, nil }); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "test-credential") {
+		t.Fatal("receipt exposed the source's signed diagnostic URL")
 	}
 }
 

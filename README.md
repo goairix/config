@@ -74,7 +74,7 @@ etcd 首次读取失败、key 缺失或远端 YAML 无法合并时，服务使�
 
 `apply` 的签名是 `func(*Settings) ([]string, error)`。应用全部配置后返回 `nil, nil`。部分字段需要重启时，返回当前运行时与候选配置之间仍待重启的字段名。应用失败时返回错误。遇到重连或重复内容，回调可能再次收到尚未完全采纳的快照，应支持重试。
 
-状态文件包含 `schema`（当前为 1）、`source`、`key`、`cluster_id`、`observed_revision`、`applied_revision` 和 `state`。etcd 集群 ID 为小写十六进制。观测版本取 key 的 ModRevision，收到删除事件时取删除版本，重新读取发现 key 缺失时为 0。
+状态文件包含 `schema`（当前为 1）、`pid`、`source`、`key`、`cluster_id`、`observed_revision`、`applied_revision` 和 `state`。`pid` 是写入进程在自身 PID 命名空间中的进程号。`key` 是版本源声明可公开的键名，其他源留空。etcd 集群 ID 为小写十六进制。观测版本取 key 的 ModRevision，收到删除事件时取删除版本，重新读取发现 key 缺失时为 0。
 
 | state | 含义 |
 | --- | --- |
@@ -89,4 +89,4 @@ etcd 首次读取失败、key 缺失或远端 YAML 无法合并时，服务使�
 
 `Load` 读取完整 YAML。`Watch` 在每次连接时先同步当前配置，再按顺序交付后续更新，直到上下文取消或连接中断。确认配置不存在或被删除时，调用 `apply(nil)` 恢复本地配置。读取失败时返回错误，核心模块会保留快照并重试。各后端自行处理订阅起点，核心模块负责重新连接、解码和发布快照。`Close` 释放实例资源。
 
-需要跟踪版本的后端可同时实现 `config.RevisionSource`，以 `config.Snapshot` 交付集群标识、key 的修订号及缺失状态。
+需要跟踪版本的后端可同时实现 `config.RevisionSource`，以 `config.Snapshot` 交付集群标识、key 的修订号及缺失状态。`AdoptionKey()` 返回允许写入状态文件的标识。连接串、签名 URL 和凭据应保留在源内部，无法提供公开键名时返回空字符串。
