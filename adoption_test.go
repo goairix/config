@@ -125,7 +125,7 @@ func TestInitialAdoptionFallback(t *testing.T) {
 		{"unavailable", Snapshot{}, errors.New("disconnected"), "local"},
 		{"missing", Snapshot{ClusterID: "a", Missing: true}, nil, "local"},
 		{"invalid-yaml", Snapshot{ClusterID: "a", Revision: 3, Data: []byte("port: [")}, nil, "rejected"},
-		{"invalid-type", Snapshot{ClusterID: "a", Revision: 4, Data: []byte("port: bad")}, nil, "rejected"},
+		{"invalid-shape", Snapshot{ClusterID: "a", Revision: 4, Data: []byte("port: {value: 123}")}, nil, "rejected"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "status.json")

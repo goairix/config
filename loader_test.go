@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -93,5 +94,34 @@ func TestRemoteMerge(t *testing.T) {
 		if err := r.Close(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestMergedConfigRejectedAtStartup(t *testing.T) {
+	const data = "port: 0"
+	legacy := &yamlSource{data: data}
+	revisioned := &revisionFixture{initial: Snapshot{ClusterID: "ff", Revision: 42, Data: []byte(data)}}
+	for _, tc := range []struct {
+		name   string
+		source Source
+		base   *testSource
+	}{
+		{"legacy", legacy, &legacy.testSource},
+		{"revisioned", revisioned, &revisioned.testSource},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CONFIG_CENTER_TYPE", t.Name())
+			registerTestSource(t, tc.source)
+			invalidPort := errors.New("port must be positive")
+			r, err := Load(writeConfig(t, "port: 80"), func(v *viper.Viper) (*serviceSettings, error) {
+				if v.GetInt("port") < 1 {
+					return nil, invalidPort
+				}
+				return decodeService(v)
+			})
+			if !errors.Is(err, invalidPort) || r != nil || tc.base.closes != 1 {
+				t.Fatalf("Load returned result=%t, error=%v, close calls=%d", r != nil, err, tc.base.closes)
+			}
+		})
 	}
 }

@@ -12,7 +12,7 @@ import (
 
 type testSource struct {
 	attempts int
-	closed   bool
+	closes   int
 }
 
 type scriptedSource struct {
@@ -95,7 +95,7 @@ func TestConcurrentCloseWhileCallbackCallsWatch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !s.closed {
+	if s.closes != 1 {
 		t.Fatal("source still open")
 	}
 }
@@ -125,7 +125,7 @@ func (s *testSource) Watch(ctx context.Context, apply func([]byte)) error {
 }
 
 func (s *testSource) Close() error {
-	s.closed = true
+	s.closes++
 	return nil
 }
 
@@ -156,8 +156,8 @@ func TestWatcherRecovery(t *testing.T) {
 			t.Fatalf("timed out waiting for port %d", want)
 		}
 	}
-	if err := r.Close(); err != nil || !s.closed {
-		t.Fatalf("Close = %v, closed = %t", err, s.closed)
+	if err := r.Close(); err != nil || s.closes != 1 {
+		t.Fatalf("Close = %v, close count = %d", err, s.closes)
 	}
 }
 
@@ -166,8 +166,8 @@ func TestDecodeFailureClosesSource(t *testing.T) {
 	s := new(testSource)
 	registerTestSource(t, s)
 	_, err := Load(writeConfig(t, "port: invalid"), decodeService)
-	if err == nil || !s.closed {
-		t.Fatalf("Load = %v, closed = %t", err, s.closed)
+	if err == nil || s.closes != 1 {
+		t.Fatalf("Load = %v, close count = %d", err, s.closes)
 	}
 }
 

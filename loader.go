@@ -75,21 +75,13 @@ func Load[T any](path string, decode func(*viper.Viper) (*T, error)) (*Result[T]
 		case snapshot.Missing:
 			r.adoption.observe(snapshot, "local")
 		default:
-			if err = mergeRemote(v, snapshot.Data); err == nil {
-				r.Config, err = decode(v)
+			if err := mergeRemote(v, snapshot.Data); err != nil {
+				r.adoption.observe(snapshot, "rejected")
+				slog.Warn("远端配置无法合并，回退使用本地配置", "error", err)
+				break
 			}
-			if err == nil {
-				r.Source, r.SourcePath = center.Type, location
-				r.adoption.observe(snapshot, "applied")
-				return r, nil
-			}
-			slog.Warn("远端配置无效，回退使用本地配置", "error", err)
-			r.adoption.observe(snapshot, "rejected")
-			// Decode a fresh local document after the attempted remote merge.
-			v, err = readLocal(path)
-			if err != nil {
-				return nil, errors.Join(err, r.Close())
-			}
+			r.Source, r.SourcePath = center.Type, location
+			r.adoption.observe(snapshot, "applied")
 		}
 	}
 	r.Config, err = decode(v)
